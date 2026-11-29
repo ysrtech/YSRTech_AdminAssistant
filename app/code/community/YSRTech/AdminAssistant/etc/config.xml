@@ -2,11 +2,16 @@
 <config>
     <modules>
         <YSRTech_AdminAssistant>
-            <version>0.3.0</version>
+            <version>0.4.0</version>
         </YSRTech_AdminAssistant>
     </modules>
 
     <global>
+        <ysrtech_aiconnector>
+            <features>
+                <adminassistant_chat><code>adminassistant/chat</code><module>adminassistant</module><label>AI Assistant: chat</label><kind>text</kind><hint>needs tool calling</hint></adminassistant_chat>
+            </features>
+        </ysrtech_aiconnector>
         <models>
             <ysrtech_adminassistant>
                 <class>YSRTech_AdminAssistant_Model</class>

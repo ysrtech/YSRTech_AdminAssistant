@@ -1,82 +1,76 @@
 <?php
 /**
- * The assistant's connection to a language model: chat completions with
- * tools, streamed.
+ * The assistant's connection to a language model: chat completions with tools, streamed, through the store's AI
+ * Connector (YSRTech_AiConnector), which holds the provider, the key, the models, the store-wide hourly limit and the
+ * usage log for every module. The assistant's feature is "adminassistant/chat"; it can have its own model in the
+ * connector settings (it has to support tool calling).
  *
- * Built on Email Campaigns' AI client and its settings. That client sends
- * one message and waits for one reply; the assistant needs the model to be
- * able to ask for look-ups and to stream its answer, so this speaks the same
- * OpenAI-style format (OpenRouter and OpenAI both accept it) with tools and
- * stream turned on. The key, provider and model come from Email Campaigns'
- * AI settings when that module is installed and has them, or from this
- * module's own settings.
+ * On top of the connector, the assistant keeps its own limit (Maximum Model Requests Per Hour, counted in its audit
+ * log) and records every model turn in that audit log, as before.
  */
 class YSRTech_AdminAssistant_Model_Ai_Client
 {
+    public const FEATURE = 'adminassistant/chat';
+
+    /** Kept for code that reads them; the connector sends to the same addresses */
     public const ENDPOINTS = [
         'openrouter' => 'https://openrouter.ai/api/v1/chat/completions',
         'openai'     => 'https://api.openai.com/v1/chat/completions',
     ];
-
-    /**
-     * @var callable|null fn(string $url, array $headers, string $body, callable $onChunk): int
-     *      Feeds the raw response body to $onChunk in pieces and returns the HTTP status.
-     */
-    private $_transport;
 
     /** @var array{provider:string, key:string, model:string, source:string}|null */
     private $_settings;
 
     /**
      * Replace the HTTP call. For tests, which must never reach a provider.
+     *
+     * @param callable|null $transport fn(string $url, array $headers, string $body, callable $onChunk): int
+     *        feeds the raw response body to $onChunk in pieces and returns the HTTP status
      */
     public function setTransport(?callable $transport): self
     {
-        $this->_transport = $transport;
+        $this->_connector()->setTransport($transport === null ? null
+            : static function (string $url, array $headers, ?string $body, ?callable $onChunk) use ($transport): array {
+                $chunks = '';
+                $status = (int) $transport($url, $headers, (string) $body, $onChunk ?? static function (string $c) use (&$chunks) {
+                    $chunks .= $c;
+                });
+
+                return ['status' => $status, 'body' => $chunks];
+            });
 
         return $this;
     }
 
     /**
-     * Fix the connection settings rather than reading them. For tests.
+     * Fix the connection settings rather than reading them. For tests: they are set on the connector for this
+     * request only, never saved.
      */
     public function setSettings(?array $settings): self
     {
         $this->_settings = $settings;
+        if ($settings !== null) {
+            $store = Mage::app()->getStore(Mage_Core_Model_App::ADMIN_STORE_ID);
+            $store->setConfig('ysrtech_aiconnector/general/enabled', 1);
+            $store->setConfig('ysrtech_aiconnector/general/provider', self::cleanProvider((string) ($settings['provider'] ?? '')));
+            $store->setConfig('ysrtech_aiconnector/general/api_key', (string) ($settings['key'] ?? ''));
+            $store->setConfig('ysrtech_aiconnector/general/model', self::cleanModel((string) ($settings['model'] ?? '')));
+            $store->setConfig('ysrtech_aiconnector/features/models', '');
+            Mage::getSingleton('ysrtech_aiconnector/features')->reset();
+        }
 
         return $this;
     }
 
-    /**
-     * @return array{provider:string, key:string, model:string, source:string}
-     */
+    /** @return array{provider:string, model:string, source:string} */
     public function settings(): array
     {
-        if ($this->_settings !== null) {
-            return $this->_settings;
-        }
-
-        $h = Mage::helper('ysrtech_adminassistant');
-
-        if ($h->getConfig('connection/source') !== 'own' && $h->isEmailCampaignsInstalled()) {
-            $key   = $h->decrypt((string) Mage::getStoreConfig('ysrtech_emailcampaigns/ai/api_key', 0));
-            $model = self::cleanModel((string) Mage::getStoreConfig('ysrtech_emailcampaigns/ai/model', 0));
-
-            if ($key !== '' && $model !== '') {
-                return [
-                    'provider' => self::cleanProvider((string) Mage::getStoreConfig('ysrtech_emailcampaigns/ai/provider', 0)),
-                    'key'      => $key,
-                    'model'    => $model,
-                    'source'   => 'emailcampaigns',
-                ];
-            }
-        }
+        $connector = $this->_connector();
 
         return [
-            'provider' => self::cleanProvider((string) $h->getConfig('connection/provider')),
-            'key'      => $h->getSecret('connection/api_key'),
-            'model'    => self::cleanModel((string) $h->getConfig('connection/model')),
-            'source'   => 'own',
+            'provider' => $connector->provider(),
+            'model'    => $connector->model(self::FEATURE),
+            'source'   => 'aiconnector',
         ];
     }
 
@@ -84,42 +78,31 @@ class YSRTech_AdminAssistant_Model_Ai_Client
     {
         $provider = strtolower(trim($provider));
 
-        return isset(self::ENDPOINTS[$provider]) ? $provider : 'openrouter';
+        return in_array($provider, ['openrouter', 'openai', 'custom'], true) ? $provider : 'openrouter';
     }
 
     public static function cleanModel(string $model): string
     {
-        $model = trim($model);
-
-        return preg_match('#^[A-Za-z0-9._:/-]{2,120}$#', $model) ? $model : '';
+        return YSRTech_AiConnector_Helper_Data::cleanModel($model);
     }
 
     public function model(): string
     {
-        return $this->settings()['model'];
+        return $this->_connector()->model(self::FEATURE);
     }
 
-    /**
-     * Why the assistant cannot answer, in words for the person asking; null
-     * when it can.
-     */
+    /** Why the assistant cannot answer, in words for the person asking; null when it can. */
     public function unavailable(): ?string
     {
         $h = Mage::helper('ysrtech_adminassistant');
-
         if (!$h->isEnabled()) {
             return $h->__('The AI Assistant is switched off. It can be turned on under System > Configuration > YSRTech > AI Assistant, after reading what it sends.');
         }
 
-        $s = $this->settings();
-
-        if ($s['key'] === '' || $s['model'] === '') {
-            return $h->__('The AI Assistant has no key or model yet. Add them under System > Configuration > YSRTech > AI Assistant, or in Email Campaigns\' AI settings.');
-        }
-
-        return null;
+        return $this->_connector()->unavailable(self::FEATURE);
     }
 
+    /** The assistant's own model requests in the last hour (its audit log) */
     public function callsLastHour(): int
     {
         $resource = Mage::getSingleton('core/resource');
@@ -145,83 +128,32 @@ class YSRTech_AdminAssistant_Model_Ai_Client
     public function turn(array $messages, array $tools = [], ?callable $onText = null, array $options = []): array
     {
         $h = Mage::helper('ysrtech_adminassistant');
-
         if ($reason = $this->unavailable()) {
             Mage::throwException($reason);
         }
-
         $limit = max(1, (int) $h->getConfig('connection/max_calls_per_hour'));
-
         if (empty($options['skip_limit']) && $this->callsLastHour() >= $limit) {
             Mage::throwException($h->__('The hourly limit of %d AI requests has been reached. Try again later, or raise the limit in the AI Assistant settings.', $limit));
         }
 
-        $s    = $this->settings();
-        $body = [
-            'model'       => $s['model'],
-            'messages'    => $messages,
-            'max_tokens'  => (int) ($options['max_tokens'] ?? 2000),
-            'temperature' => (float) ($options['temperature'] ?? 0.2),
-            'stream'      => true,
-        ];
-
-        if ($tools) {
-            $body['tools']       = $tools;
-            $body['tool_choice'] = ($options['tool_choice'] ?? 'auto') === 'none' ? 'none' : 'auto';
-        }
-
-        if ($s['provider'] === 'openrouter') {
-            $body['usage'] = ['include' => true];
-        } else {
-            $body['stream_options'] = ['include_usage' => true];
-        }
-
-        $headers = ['Authorization: Bearer ' . $s['key'], 'Content-Type: application/json', 'Accept: text/event-stream'];
-
-        if ($s['provider'] === 'openrouter') {
-            // A fixed label for the provider's dashboard; the store's name is not theirs to have
-            $headers[] = 'X-Title: Admin Assistant';
-        }
-
-        $parser  = new YSRTech_AdminAssistant_Model_Ai_Stream($onText);
         $started = microtime(true);
-        $raw     = '';
-
         try {
-            $status = $this->_send(self::ENDPOINTS[$s['provider']], $headers, (string) json_encode($body), static function (string $chunk) use ($parser, &$raw) {
-                if (strlen($raw) < 4096) {
-                    $raw .= $chunk; // kept for an error message, not for the answer
-                }
-                $parser->feed($chunk);
-            });
-        } catch (Throwable $e) {
-            $this->_log($started, false, 0, 0, null, 'Connection: ' . $e->getMessage());
-            Mage::throwException($h->__('The AI service did not answer. Try again in a minute.'));
+            $result = $this->_connector()->chat(self::FEATURE, $messages, [
+                'max_tokens'  => (int) ($options['max_tokens'] ?? 2000),
+                'temperature' => (float) ($options['temperature'] ?? 0.2),
+                'tools'       => $tools,
+                'tool_choice' => ($options['tool_choice'] ?? 'auto') === 'none' ? 'none' : 'auto',
+                // always streamed: the drawer shows the answer as it comes
+                'on_text'     => $onText ?? static function (string $delta) {
+                },
+                'skip_limit'  => !empty($options['skip_limit']),
+                'title'       => 'Admin Assistant',
+            ]);
+        } catch (Mage_Core_Exception $e) {
+            $this->_log($started, false, 0, 0, null, $e->getMessage());
+            throw $e;
         }
-
-        $parser->finish();
-
-        if ($status < 200 || $status >= 300 || $parser->error() !== null) {
-            $json   = json_decode($raw, true);
-            $detail = $parser->error() ?? (is_array($json['error'] ?? null) ? (string) ($json['error']['message'] ?? '') : '');
-            $this->_log($started, false, 0, 0, null, 'HTTP ' . $status . ': ' . $detail);
-
-            if ($status === 401 || $status === 403) {
-                Mage::throwException($h->__('The AI provider refused the key. Check it in the AI settings.'));
-            }
-
-            if ($status === 400 || $status === 404) {
-                Mage::throwException($h->__('The AI provider did not accept the request. The model may not support tool calling; check the model in the AI settings. (%s)', mb_substr($detail, 0, 160)));
-            }
-
-            Mage::throwException($status === 429
-                ? $h->__('The AI service is busy or out of credit. Try again in a minute.')
-                : $h->__('The AI service returned an error. Try again in a minute.'));
-        }
-
-        $result = $parser->result();
         $this->_log($started, true, $result['usage']['prompt'], $result['usage']['completion'], $result['usage']['cost'], null);
-        $result['model'] = $result['model'] ?: $s['model'];
 
         return $result;
     }
@@ -234,70 +166,27 @@ class YSRTech_AdminAssistant_Model_Ai_Client
     public function test(): array
     {
         $h = Mage::helper('ysrtech_adminassistant');
-
         try {
-            $s     = $this->settings();
-            $reply = $this->turn([['role' => 'user', 'content' => 'Reply with the single word: ready']], [], null, ['max_tokens' => 20, 'temperature' => 0, 'skip_limit' => true]);
+            $reply = $this->turn([['role' => 'user', 'content' => 'Reply with the single word: ready']], [], null,
+                ['max_tokens' => 20, 'temperature' => 0, 'skip_limit' => true]);
         } catch (Mage_Core_Exception $e) {
             return ['ok' => false, 'message' => $e->getMessage()];
         }
+        $names = ['openrouter' => 'OpenRouter', 'openai' => 'OpenAI', 'custom' => $h->__('The custom provider')];
 
-        return ['ok' => true, 'message' => $h->__(
-            '%s answered with model %s, using %s.',
-            $s['provider'] === 'openai' ? 'OpenAI' : 'OpenRouter',
-            $reply['model'],
-            $s['source'] === 'emailcampaigns' ? $h->__('Email Campaigns\' key') : $h->__('this module\'s key')
-        )];
-    }
-
-    private function _send(string $url, array $headers, string $body, callable $onChunk): int
-    {
-        if ($this->_transport) {
-            return (int) call_user_func($this->_transport, $url, $headers, $body, $onChunk);
-        }
-
-        // The key goes out with the request, so only ever to the addresses above
-        if (!in_array($url, self::ENDPOINTS, true)) {
-            throw new RuntimeException('Refusing to send an AI key to ' . parse_url($url, PHP_URL_HOST));
-        }
-
-        $ch = curl_init($url);
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => $body,
-            CURLOPT_HTTPHEADER     => $headers,
-            CURLOPT_TIMEOUT        => 180,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_WRITEFUNCTION  => static function ($ch, string $data) use ($onChunk): int {
-                $onChunk($data);
-
-                return strlen($data);
-            },
-        ]);
-
-        $ok     = curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error  = curl_error($ch);
-        curl_close($ch);
-
-        if ($ok === false) {
-            throw new RuntimeException($error);
-        }
-
-        return $status;
+        return ['ok' => true, 'message' => $h->__('%s answered with model %s, using the AI Connector\'s key.',
+            $names[$this->_connector()->provider()] ?? 'OpenRouter', $reply['model'])];
     }
 
     private function _log(float $started, bool $ok, int $in, int $out, ?float $cost, ?string $error): void
     {
-        Mage::getSingleton('ysrtech_adminassistant/audit')->model(
-            $this->model(),
-            $ok,
-            $in,
-            $out,
-            $cost,
-            (int) ((microtime(true) - $started) * 1000),
-            $error
-        );
+        Mage::getSingleton('ysrtech_adminassistant/audit')->model($this->model(), $ok, $in, $out, $cost,
+            (int) ((microtime(true) - $started) * 1000), $error);
+    }
+
+    /** @return YSRTech_AiConnector_Model_Client */
+    private function _connector()
+    {
+        return Mage::getSingleton('ysrtech_aiconnector/client');
     }
 }

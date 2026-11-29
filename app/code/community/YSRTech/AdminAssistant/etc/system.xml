@@ -37,43 +37,10 @@
 
                 <connection translate="label comment">
                     <label>AI Connection</label>
-                    <comment>Each question is billed by the provider to the key used. Set a spending limit on the key at the provider.</comment>
+                    <comment><![CDATA[The provider, key and model are the store's AI Connector settings (<em>System &gt; Configuration &gt; YSRTech &gt; AI Connector</em>), shared with its other AI features; the assistant's feature there is <em>AI Assistant: chat</em>, which can have its own model (one that supports tool calling). Each question is billed by the provider to that key. The limit below is the assistant's own, on top of the connector's limit for all features.]]></comment>
                     <sort_order>20</sort_order>
                     <show_in_default>1</show_in_default>
                     <fields>
-                        <source translate="label comment">
-                            <label>Key and Model</label>
-                            <frontend_type>select</frontend_type>
-                            <source_model>ysrtech_adminassistant/system_config_source_connection</source_model>
-                            <comment>Email Campaigns' settings are used only when that module is installed and has a key and a model saved; otherwise the fields below are.</comment>
-                            <sort_order>10</sort_order>
-                            <show_in_default>1</show_in_default>
-                        </source>
-                        <provider translate="label">
-                            <label>Provider</label>
-                            <frontend_type>select</frontend_type>
-                            <source_model>ysrtech_adminassistant/system_config_source_provider</source_model>
-                            <sort_order>20</sort_order>
-                            <show_in_default>1</show_in_default>
-                            <depends><source>own</source></depends>
-                        </provider>
-                        <api_key translate="label comment">
-                            <label>API Key</label>
-                            <frontend_type>obscure</frontend_type>
-                            <backend_model>adminhtml/system_config_backend_encrypted</backend_model>
-                            <comment>Stored encrypted.</comment>
-                            <sort_order>30</sort_order>
-                            <show_in_default>1</show_in_default>
-                            <depends><source>own</source></depends>
-                        </api_key>
-                        <model translate="label comment">
-                            <label>Model</label>
-                            <frontend_type>text</frontend_type>
-                            <comment><![CDATA[The model must support tool calling. On OpenRouter the id has the form <em>company/model-name</em>; on OpenAI it is the model name alone.]]></comment>
-                            <sort_order>40</sort_order>
-                            <show_in_default>1</show_in_default>
-                            <depends><source>own</source></depends>
-                        </model>
                         <max_calls_per_hour translate="label comment">
                             <label>Maximum Model Requests Per Hour</label>
                             <frontend_type>text</frontend_type>

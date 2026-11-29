@@ -5,6 +5,7 @@
             <active>true</active>
             <codePool>community</codePool>
             <depends>
+                <YSRTech_AiConnector/>
                 <Mage_Adminhtml />
                 <Mage_Sales />
                 <Mage_Customer />

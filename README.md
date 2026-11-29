@@ -131,11 +131,16 @@ by table, to run as a database administrator. Then:
 **System > Configuration > YSRTech > AI Assistant**
 
 - **Privacy and Switch**: on/off, with the statement of what is sent.
-- **AI Connection**: use Email Campaigns' AI key and model (the default,
-  when that module has them), or a key and model of this module's own
-  (stored encrypted). OpenRouter or OpenAI; the model must support tool
-  calling. There is a ceiling on requests per hour, and **Test Connection**
-  sends a one-word request with no store data.
+- **AI Connection**: the provider, key and model are the store's
+  **AI Connector** settings ([ysrtech/ai-connector](https://github.com/ysrtech/YSRTech_AiConnector),
+  *System > Configuration > YSRTech > AI Connector*), shared with the store's
+  other AI features. The assistant's feature there is *AI Assistant: chat*;
+  it can have its own model, which must support tool calling. Its requests
+  are also in *Reports > AI Usage*. This group keeps the assistant's own
+  ceiling on requests per hour, on top of the connector's limit for all
+  features. **Test Connection** sends a one-word request with no store data.
+  When updating from 0.3, the connector copies over the key and model
+  this module had of its own.
 - **Behaviour**: the most look-ups one question may take, and how long
   chats and the audit log are kept.
 - **Report Query**: as above, with **Check Database User**.
@@ -149,8 +154,11 @@ so deleting a chat does not delete its record.
 
 ## Installation
 
-Copy `app/` and `skin/` into the OpenMage root, clear the cache, and log out
-and in again. Cron (daily) deletes old chats and audit lines.
+Requires the [AI Connector](https://github.com/ysrtech/YSRTech_AiConnector)
+(`composer require ysrtech/ai-connector ysrtech/adminassistant`, with both
+repositories listed in the store's `composer.json`). By hand: copy `app/`
+and `skin/` of both into the OpenMage root, clear the cache, and log out and
+in again. Cron (daily) deletes old chats and audit lines.
 
 ## Development
 
